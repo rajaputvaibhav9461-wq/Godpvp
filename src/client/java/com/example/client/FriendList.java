@@ -134,6 +134,12 @@ public class FriendList {
                             this.rebuildWidgets();
                         }).bounds(px + col * 118, 60 + row * 24, 115, 20).build());
             }
+
+            // Key Layout (fake buttons) menu
+            int ky = 60 + perCol * 24 + 24;
+            this.addRenderableWidget(Button.builder(Component.literal("Key Layout (fake buttons)"), b ->
+                    this.minecraft.setScreen(new KeyLayoutScreen())
+            ).bounds(px, ky, 233, 20).build());
         }
 
         @Override
