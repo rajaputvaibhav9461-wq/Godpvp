@@ -34,6 +34,9 @@ public class KitManager implements ClientModInitializer {
     static final double RANGE = 100.0;
     static final boolean SHOW_MESSAGES = false;   // true = upar "PvP ON/OFF" text dikhega
 
+    /** true = koi PvP abhi ON hai (fake buttons isi se glow karte hain). */
+    static boolean running = false;
+
     /** Ek PvP mode. Naya PvP add karna ho to onInitializeClient me ek MODES.add line badhao. */
     record PvpMode(String name,
                    Predicate<Minecraft> matches,
@@ -52,6 +55,8 @@ public class KitManager implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         FriendList.load();
+        KeyPad.load();
+        KeyPad.register();
 
         SwordPvp sword = new SwordPvp();
         NethpotPvp nethpot = new NethpotPvp();
@@ -92,6 +97,7 @@ public class KitManager implements ClientModInitializer {
     void tick(Minecraft mc) {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             active = null;
+            running = false;
             locked = null;
             return;
         }
@@ -139,6 +145,7 @@ public class KitManager implements ClientModInitializer {
         }
         locked = null;
         active = found;
+        running = true;
         found.onActivate().accept(mc);
         msg(mc, "PvP ON: " + sel);
     }
@@ -146,6 +153,7 @@ public class KitManager implements ClientModInitializer {
     void stop(Minecraft mc, boolean show) {
         if (active != null) active.onDeactivate().accept(mc);
         active = null;
+        running = false;
         locked = null;
         if (show) msg(mc, "PvP: OFF");
     }
@@ -181,7 +189,7 @@ public class KitManager implements ClientModInitializer {
         if (p == me || p.isSpectator() || !p.isAlive() || p.isRemoved()) return false;
         if (FriendList.isSafe(p.getName().getString())) return false;
         return p.distanceToSqr(me) <= RANGE * RANGE;
-                                       }
+    }
         // ---------------------------------------------------------------- INVENTORY HELPERS
     static boolean isSword(ItemStack s) { return s.is(ItemTags.SWORDS); }
     static boolean isAxe(ItemStack s) { return s.is(ItemTags.AXES); }
@@ -330,4 +338,4 @@ public class KitManager implements ClientModInitializer {
         double dz = Math.max(Math.max(b.minZ - p.z, 0), p.z - b.maxZ);
         return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
-            }
+}
