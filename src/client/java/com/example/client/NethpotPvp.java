@@ -17,7 +17,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayDeque;
 import java.util.Random;
 
 public class NethpotPvp {
@@ -29,10 +28,10 @@ public class NethpotPvp {
     static final float HEAL_DONE_HP = 16.0f;
     static final float PEARL_MIN_HP = 8.0f;
     static final double REACH = 2.95;
-    static final double KEEP_DIST = 2.2;        // isse door ho to aage badho
-    static final double OUT_DIST = 2.75;        // isse door ho to strafe band, seedha jao
-    static final double SPRINT_DIST = 3.2;      // isse door ho to sprint
-    static final double CLOSE_DIST = 0.9;       // isse paas ho to thoda peeche
+    static final double KEEP_DIST = 2.2;
+    static final double OUT_DIST = 2.75;
+    static final double SPRINT_DIST = 3.2;
+    static final double CLOSE_DIST = 0.9;
     static final double FLEE_SAFE_DIST = 8.0;
     static final double BUFF_SAFE_DIST = 10.0;
     static final int CRIT_FALLBACK = 15;
@@ -41,11 +40,14 @@ public class NethpotPvp {
     static final int TOTEM_COOLDOWN = 10;
     static final int WEB_INTERVAL = 100;
     static final double WEB_PLACE_RANGE = 4.5;
+    static final int WEB_HOLD_TICKS = 2;        // cobweb haath me pakad ke itne tick ruko
+    static final int WEB_GAP_TICKS = 3;         // 2 cobweb ke beech ke tick
 
     private final Random rng = new Random();
-    private final ArrayDeque<BlockPos> webQueue = new ArrayDeque<>();
     private int strafeDir = 1, strafeTimer = 0, webTimer = 0;
     private int potCd = 0, pearlCd = 0, totemCd = 0, critWait = 0;
+    private int webStep = 0, webWait = 0;
+    private BlockPos webA = null, webB = null;
     private boolean healMode = false, pearlUsed = false, hadTotem = false;
 
     // ------------------------------------------------------------ POT HELPERS
@@ -76,7 +78,6 @@ public class NethpotPvp {
     }
 
     void onActivate(Minecraft mc) {
-        webQueue.clear();
         healMode = false;
         pearlUsed = false;
         strafeTimer = 0;
@@ -84,14 +85,22 @@ public class NethpotPvp {
         pearlCd = 0;
         totemCd = 0;
         critWait = 0;
+        resetWeb();
         hadTotem = mc.player.getOffhandItem().is(Items.TOTEM_OF_UNDYING);
         webTimer = WEB_INTERVAL;
     }
 
     void onDeactivate(Minecraft mc) {
-        webQueue.clear();
         healMode = false;
+        resetWeb();
         KitManager.releaseAll(mc);
+    }
+
+    private void resetWeb() {
+        webStep = 0;
+        webWait = 0;
+        webA = null;
+        webB = null;
     }
 
     void tick(Minecraft mc, Player target) {
@@ -111,7 +120,7 @@ public class NethpotPvp {
 
         if (target == null) {
             KitManager.releaseAll(mc);
-            webQueue.clear();
+            resetWeb();
             return;
         }
         webTimer++;
@@ -130,9 +139,15 @@ public class NethpotPvp {
             mc.options.keyUse.setDown(false);
         }
 
-        if (healMode) heal(mc, me, target, foodIdx, potIdx);
-        else if (hp <= FLEE_HP && canHeal) runAway(mc, me, target);
-        else fight(mc, me, target);
+        if (healMode) {
+            resetWeb();
+            heal(mc, me, target, foodIdx, potIdx);
+        } else if (hp <= FLEE_HP && canHeal) {
+            resetWeb();
+            runAway(mc, me, target);
+        } else {
+            fight(mc, me, target);
+        }
     }
 
     private void ensureTotem(Minecraft mc, LocalPlayer me) {
@@ -223,7 +238,7 @@ public class NethpotPvp {
             me.swing(InteractionHand.MAIN_HAND);
             critWait = 0;
         }
-        }
+    }
         // ------------------------------------------------------------ RUN AWAY (3 heart pe, heal item ho tab)
     private void runAway(Minecraft mc, LocalPlayer me, Player target) {
         mc.options.keyUse.setDown(false);
@@ -334,50 +349,141 @@ public class NethpotPvp {
         if (!(sprint && fwd)) me.setSprinting(false);
     }
 
-    // ------------------------------------------------------------ COBWEB PLACE
+    // ------------------------------------------------------------ COBWEB (2 web, zameen par, ek doosre ke bagal me)
+    /** true = is tick me cobweb ka kaam chal raha hai (fight skip). */
     private boolean processWebs(Minecraft mc, LocalPlayer me, Player target) {
         int webIdx = KitManager.findBest(me, KitManager::isWeb, KitManager::zeroScore);
+        Level lvl = mc.level;
 
-        if (!webQueue.isEmpty()) {
-            if (webIdx < 0) {
-                webQueue.clear();
-                return false;
-            }
-            BlockPos pos = webQueue.poll();
-            if (!KitManager.isWeb(me.getMainHandItem())) KitManager.equip(mc, webIdx);
-            placeWeb(mc, me, pos);
-            return true;
-        }
-
-        if (webTimer >= WEB_INTERVAL && webIdx >= 0 && me.distanceTo(target) <= WEB_PLACE_RANGE) {
+        // naya round shuru karna
+        if (webStep == 0) {
+            if (webTimer < WEB_INTERVAL || webIdx < 0) return false;
+            if (me.distanceTo(target) > WEB_PLACE_RANGE) return false;
             BlockPos feet = target.blockPosition();
-            if (KitManager.isWebBlock(mc.level, feet) || KitManager.isWebBlock(mc.level, feet.above()))
-                return false;
+            if (KitManager.isWebBlock(lvl, feet) || KitManager.isWebBlock(lvl, feet.above())) return false;
 
-            Direction away = Direction.getNearest(
-                    target.getX() - me.getX(), 0, target.getZ() - me.getZ());
-            webQueue.add(feet);
-            webQueue.add(feet.above());
-            webQueue.add(feet.relative(away));
-            webTimer = 0;
+            webA = pickFirst(lvl, me, target);
+            if (webA == null) return false;
+            webB = pickSecond(lvl, me, target, webA);
+            webStep = 1;
+            webWait = 0;
         }
-        return false;
-    }
 
-    private void placeWeb(Minecraft mc, LocalPlayer me, BlockPos pos) {
-        BlockState st = mc.level.getBlockState(pos);
-        if (!st.isAir() && !st.canBeReplaced()) return;
-        if (me.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > WEB_PLACE_RANGE) return;
-
-        for (Direction d : Direction.values()) {
-            BlockPos n = pos.relative(d);
-            BlockState ns = mc.level.getBlockState(n);
-            if (ns.isAir() || ns.canBeReplaced()) continue;
-            Direction face = d.getOpposite();
-            Vec3 hit = Vec3.atCenterOf(n).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-            mc.gameMode.useItemOn(me, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, n, false));
-            me.swing(InteractionHand.MAIN_HAND);
-            return;
+        if (webIdx < 0) {
+            resetWeb();
+            return false;
         }
-    }
+
+        KitManager.stopMovement(mc);
+        mc.options.keyUse.setDown(false);
+        webWait++;
+
+        switch (webStep) {
+            case 1 -> { // cobweb haath me pakdo
+                KitManager.equip(mc, webIdx);
+                if (KitManager.isWeb(me.getMainHandItem()) && webWait > WEB_HOLD_TICKS) {
+                    webStep = 2;
+                    webWait = 0;
+                } else if (webWait > 20) {
+                    finishWeb();
+                    return false;
+                }
             }
+            case 2 -> { // pehle cobweb ki jagah (zameen) par aim
+                aimGround(me, webA);
+                webStep = 3;
+            }
+            case 3 -> { // pehla cobweb lagao
+                aimGround(me, webA);
+                placeAt(mc, me, webA);
+                webStep = 4;
+                webWait = 0;
+            }
+            case 4 -> { // gap
+                if (webWait >= WEB_GAP_TICKS) {
+                    if (webB == null) {
+                        finishWeb();
+                        return false;
+                    }
+                    webStep = 5;
+                }
+            }
+            case 5 -> { // doosre cobweb ki jagah par aim
+                aimGround(me, webB);
+                webStep = 6;
+            }
+            case 6 -> { // doosra cobweb lagao
+                aimGround(me, webB);
+                placeAt(mc, me, webB);
+                webStep = 7;
+                webWait = 0;
+            }
+            case 7 -> { // gap, phir khatam
+                if (webWait >= WEB_GAP_TICKS) {
+                    finishWeb();
+                    return false;
+                }
+            }
+            default -> {
+                finishWeb();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void finishWeb() {
+        resetWeb();
+        webTimer = 0;
+    }
+
+    private boolean spotOk(Level lvl, LocalPlayer me, BlockPos p) {
+        BlockState s = lvl.getBlockState(p);
+        if (!(s.isAir() || s.canBeReplaced()) || !s.getFluidState().isEmpty()) return false;
+        BlockPos below = p.below();
+        if (!lvl.getBlockState(below).isFaceSturdy(lvl, below, Direction.UP)) return false;
+        if (p.equals(me.blockPosition())) return false;
+        return me.getEyePosition().distanceTo(Vec3.atCenterOf(p)) <= WEB_PLACE_RANGE;
+    }
+
+    /** pehla cobweb: enemy ke pair wala block (zameen par). */
+    private BlockPos pickFirst(Level lvl, LocalPlayer me, Player target) {
+        BlockPos feet = target.blockPosition();
+        for (int dy = 0; dy >= -2; dy--) {
+            BlockPos p = feet.offset(0, dy, 0);
+            if (spotOk(lvl, me, p)) return p;
+        }
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos p = feet.relative(d);
+            if (spotOk(lvl, me, p)) return p;
+        }
+        return null;
+    }
+
+    /** doosra cobweb: pehle ke bagal wala block, enemy ke peeche ki taraf pehle. */
+    private BlockPos pickSecond(Level lvl, LocalPlayer me, Player target, BlockPos a) {
+        Direction away = Direction.getNearest(
+                target.getX() - me.getX(), 0, target.getZ() - me.getZ());
+        BlockPos p = a.relative(away);
+        if (spotOk(lvl, me, p)) return p;
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            if (d == away) continue;
+            p = a.relative(d);
+            if (spotOk(lvl, me, p)) return p;
+        }
+        return null;
+    }
+
+    /** zameen ke block (jahan cobweb lagega uske neeche wala) ki upari sataha par aim. */
+    private void aimGround(LocalPlayer me, BlockPos pos) {
+        KitManager.aimAt(me, Vec3.atCenterOf(pos.below()).add(0, 0.5, 0));
+    }
+
+    private void placeAt(Minecraft mc, LocalPlayer me, BlockPos pos) {
+        BlockPos support = pos.below();
+        Vec3 hit = Vec3.atCenterOf(support).add(0, 0.5, 0);
+        mc.gameMode.useItemOn(me, InteractionHand.MAIN_HAND,
+                new BlockHitResult(hit, Direction.UP, support, false));
+        me.swing(InteractionHand.MAIN_HAND);
+    }
+}
